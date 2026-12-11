@@ -73,6 +73,28 @@ Route::middleware(CekLogin::class)->group(function () {
         Route::get('ringkasan', [RingkasanController::class, 'index'])->name('ringkasan.index');
     });
 });
+===== C:\laragon\www\PBD_UTS\gudang-bangunan\bootstrap\app.php =====
+<?php
+
+use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Configuration\Exceptions;
+use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Request;
+
+return Application::configure(basePath: dirname(__DIR__))
+    ->withRouting(
+        web: __DIR__.'/../routes/web.php',
+        commands: __DIR__.'/../routes/console.php',
+        health: '/up',
+    )
+    ->withMiddleware(function (Middleware $middleware): void {
+        //
+    })
+    ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->shouldRenderJsonWhen(
+            fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
+        );
+    })->create();
 ===== C:\laragon\www\PBD_UTS\gudang-bangunan\app\Http\Controllers\AuthController.php =====
 <?php
 
@@ -163,22 +185,42 @@ class AuthController extends Controller
 namespace App\Http\Controllers;
 
 use App\Models\Barang;
-use App\Models\Satuan;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Database\QueryException;
+use Illuminate\Validation\Rule;
 
 class BarangController extends Controller
 {
-    private array $rules = [
-        'jenis'    => 'required|in:S,B,C,P,K',
-        'nama'     => 'required|max:45',
-        'idsatuan' => 'required|exists:satuan,idsatuan',
-        'status'   => 'required|in:0,1',
-        'harga'    => 'required|integer|min:0',
+    private array $fields = ['jenis', 'nama', 'idsatuan', 'status', 'harga', 'idvendor'];
+
+    private array $messages = [
+        'jenis.in'          => 'Jenis barang tidak valid',
+        'nama.required'     => 'Nama barang wajib diisi',
+        'nama.unique'       => 'Nama barang sudah ada',
+        'harga.min'         => 'Harga tidak boleh negatif',
+        'idsatuan.exists'   => 'Satuan tidak ditemukan atau tidak aktif',
+        'idvendor.required' => 'Vendor wajib dipilih',
+        'idvendor.exists'   => 'Vendor tidak ditemukan',
     ];
 
-    private array $fields = ['jenis', 'nama', 'idsatuan', 'status', 'harga'];
+    // aturan validasi; $ignoreId dipakai saat ubah supaya nama sendiri tidak dianggap duplikat
+    private function rules($ignoreId = null): array
+    {
+        $unik = Rule::unique('barang', 'nama');
+        if ($ignoreId) {
+            $unik->ignore($ignoreId, 'idbarang');
+        }
+
+        return [
+            'jenis'    => 'required|in:S,B,C,P,K',
+            'nama'     => ['required', 'max:45', $unik],
+            'idsatuan' => ['required', 'integer', Rule::exists('satuan', 'idsatuan')->where('status', 1)],
+            'status'   => 'required|in:0,1',
+            'harga'    => 'required|integer|min:0',
+            'idvendor' => ['required', 'integer', Rule::exists('vendor', 'idvendor')],
+        ];
+    }
 
     // VIEW TAMPIL
     public function index(Request $r)
@@ -186,33 +228,36 @@ class BarangController extends Controller
         $filter = $r->query('filter', 'semua');
         $view   = $filter === 'aktif' ? 'v_barang_aktif' : 'v_barang_all';
 
-        $data = DB::select("SELECT * FROM $view ORDER BY idbarang");
+        // view lama belum punya kolom vendor, jadi digabung lewat tabel barang
+        $data = DB::select(
+            "SELECT x.*, v.nama_vendor
+             FROM $view x
+             JOIN barang b ON b.idbarang = x.idbarang
+             LEFT JOIN vendor v ON v.idvendor = b.idvendor
+             ORDER BY x.idbarang"
+        );
 
         return view('barang.index', compact('data', 'filter'));
     }
 
-    // VIEW DROPDOWN SATUAN
+    // VIEW DROPDOWN SATUAN + VENDOR
     public function create()
     {
         return view('barang.create', [
             'satuan' => DB::select('SELECT * FROM v_satuan_aktif'),
+            'vendor' => DB::select("SELECT idvendor, nama_vendor FROM vendor WHERE status = 'A' ORDER BY nama_vendor"),
         ]);
     }
 
-    // SIMPAN BARANG STO                                                                                                                RED PROCEDURE
+    // SIMPAN BARANG STORED PROCEDURE
     public function store(Request $r)
     {
-        $r->validate([
-            'jenis'    => 'required',
-            'nama'     => 'required',
-            'idsatuan' => 'required',
-            'status'   => 'required',
-            'harga'    => 'required',
-        ]);
+        $r->merge(['nama' => trim($r->nama)]);
+        $r->validate($this->rules(), $this->messages);
 
         try {
-            DB::statement('CALL sp_tambah_barang(?, ?, ?, ?, ?)', [
-                $r->jenis, $r->nama, (int) $r->idsatuan, (int) $r->harga, (int) $r->status,
+            DB::statement('CALL sp_tambah_barang(?, ?, ?, ?, ?, ?)', [
+                $r->jenis, $r->nama, (int) $r->idsatuan, (int) $r->harga, (int) $r->status, (int) $r->idvendor,
             ]);
         } catch (QueryException $e) {
             return back()->withInput()->with('err', $e->errorInfo[2] ?? 'Gagal menyimpan data');
@@ -225,16 +270,24 @@ class BarangController extends Controller
     {
         $row = Barang::findOrFail($id);
 
-        $satuan = Satuan::where('status', 1)
-            ->orWhere('idsatuan', $row->idsatuan)
-            ->get();
+        $satuan = DB::select(
+            'SELECT * FROM satuan WHERE status = 1 OR idsatuan = ?', [$row->idsatuan]
+        );
 
-        return view('barang.edit', ['row' => $row, 'satuan' => $satuan]);
+        // vendor aktif + vendor barang ini (walau sudah nonaktif)
+        $vendor = DB::select(
+            "SELECT idvendor, nama_vendor FROM vendor WHERE status = 'A' OR idvendor = ? ORDER BY nama_vendor",
+            [$row->idvendor]
+        );
+
+        return view('barang.edit', ['row' => $row, 'satuan' => $satuan, 'vendor' => $vendor]);
     }
 
     public function update(Request $r, $id)
     {
-        $r->validate($this->rules);
+        $r->merge(['nama' => trim($r->nama)]);
+        $r->validate($this->rules($id), $this->messages);
+
         Barang::findOrFail($id)->update($r->only($this->fields));
         return redirect()->route('barang.index')->with('ok', 'Data berhasil diubah');
     }
@@ -525,7 +578,7 @@ class PengadaanController extends Controller
         return redirect()->route('pengadaan.show', $id);
     }
 
-    // langkah 2: detail pengadaan
+        // langkah 2: detail pengadaan
     public function show($id)
     {
         $p = DB::selectOne('SELECT * FROM v_pengadaan WHERE idpengadaan = ?', [$id]);
@@ -534,28 +587,36 @@ class PengadaanController extends Controller
         return view('pengadaan.show', [
             'p'      => $p,
             'detail' => DB::select('SELECT * FROM v_detail_pengadaan WHERE idpengadaan = ?', [$id]),
+            // hanya barang milik vendor pengadaan ini;
             // harga yang tampil = harga terakhir beli barang itu dari vendor ini
             'barang' => DB::select(
                 'SELECT b.idbarang, b.nama, s.nama_satuan, fn_harga_beli_terakhir(?, b.idbarang) AS harga
                  FROM barang b JOIN satuan s ON b.idsatuan = s.idsatuan
-                 WHERE b.status = 1 ORDER BY b.nama',
-                [$p->idvendor]
+                 WHERE b.status = 1 AND b.idvendor = ?
+                 ORDER BY b.nama',
+                [$p->idvendor, $p->idvendor]
             ),
         ]);
     }
 
     public function tambahDetail(Request $r, $id)
     {
-        $p = DB::selectOne('SELECT status FROM v_pengadaan WHERE idpengadaan = ?', [$id]);
+        $p = DB::selectOne('SELECT status, idvendor FROM v_pengadaan WHERE idpengadaan = ?', [$id]);
         abort_if(!$p, 404);
 
         if ($p->status === 'T') {
             return back()->with('err', 'Pengadaan sudah tuntas, tidak bisa menambah barang');
         }
 
+        // barang harus aktif DAN milik vendor pengadaan ini
         $r->validate([
-            'idbarang' => ['required', 'integer', Rule::exists('barang', 'idbarang')->where('status', 1)],
+            'idbarang' => [
+                'required', 'integer',
+                Rule::exists('barang', 'idbarang')->where('status', 1)->where('idvendor', $p->idvendor),
+            ],
             'jumlah'   => 'required|integer|min:1',
+        ], [
+            'idbarang.exists' => 'Barang tidak sesuai dengan vendor pengadaan ini',
         ]);
 
         try {
@@ -919,6 +980,135 @@ class CekRole
         return $next($request);
     }
 }
+===== C:\laragon\www\PBD_UTS\gudang-bangunan\app\Models\Barang.php =====
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class Barang extends Model
+{
+    protected $table = 'barang';
+    protected $primaryKey = 'idbarang';
+    public $timestamps = false;
+    protected $fillable = ['jenis', 'nama', 'idsatuan', 'status', 'harga', 'idvendor'];
+
+    public function satuan()
+    {
+        return $this->belongsTo(Satuan::class, 'idsatuan', 'idsatuan');
+    }
+}
+===== C:\laragon\www\PBD_UTS\gudang-bangunan\app\Models\MarginPenjualan.php =====
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class MarginPenjualan extends Model
+{
+    protected $table = 'margin_penjualan';
+    protected $primaryKey = 'idmargin_penjualan';
+    public $timestamps = false;   // created_at & updated_at diisi otomatis oleh MySQL
+    protected $fillable = ['persen', 'status', 'iduser'];
+
+    public function user() {
+        return $this->belongsTo(Pengguna::class, 'iduser', 'iduser');
+    }
+}
+===== C:\laragon\www\PBD_UTS\gudang-bangunan\app\Models\Pengguna.php =====
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class Pengguna extends Model
+{
+    protected $table = 'user';
+    protected $primaryKey = 'iduser';
+    public $timestamps = false;
+    protected $fillable = ['username', 'password', 'idrole'];
+    protected $hidden = ['password'];
+
+    public function role() {
+        return $this->belongsTo(Role::class, 'idrole', 'idrole');
+    }
+}
+===== C:\laragon\www\PBD_UTS\gudang-bangunan\app\Models\Role.php =====
+<?php
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class Role extends Model
+{
+    protected $table = 'role';
+    protected $primaryKey = 'idrole';
+    public $timestamps = false;
+    protected $fillable = ['nama_role'];
+}
+===== C:\laragon\www\PBD_UTS\gudang-bangunan\app\Models\Satuan.php =====
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class Satuan extends Model
+{
+    protected $table = 'satuan';
+    protected $primaryKey = 'idsatuan';
+    public $timestamps = false;
+    protected $fillable = ['nama_satuan', 'status'];
+}
+===== C:\laragon\www\PBD_UTS\gudang-bangunan\app\Models\User.php =====
+<?php
+
+namespace App\Models;
+
+// use Illuminate\Contracts\Auth\MustVerifyEmail;
+use Database\Factories\UserFactory;
+use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Hidden;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Notifications\Notifiable;
+
+#[Fillable(['name', 'email', 'password'])]
+#[Hidden(['password', 'remember_token'])]
+class User extends Authenticatable
+{
+    /** @use HasFactory<UserFactory> */
+    use HasFactory, Notifiable;
+
+    /**
+     * Get the attributes that should be cast.
+     *
+     * @return array<string, string>
+     */
+    protected function casts(): array
+    {
+        return [
+            'email_verified_at' => 'datetime',
+            'password' => 'hashed',
+        ];
+    }
+}
+===== C:\laragon\www\PBD_UTS\gudang-bangunan\app\Models\Vendor.php =====
+<?php
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+class Vendor extends Model
+{
+    protected $table = 'vendor';
+    protected $primaryKey = 'idvendor';
+    public $timestamps = false;
+    protected $fillable = ['nama_vendor', 'badan_hukum', 'status'];
+}
 ===== C:\laragon\www\PBD_UTS\gudang-bangunan\resources\views\layout.blade.php =====
 @php
   $role  = (int) session('idrole');
@@ -1258,30 +1448,31 @@ class CekRole
 </div>
 @endsection
 ===== C:\laragon\www\PBD_UTS\gudang-bangunan\resources\views\barang\create.blade.php =====
-@extends('layout')
-
-@section('content')
-<h4>Tambah Barang</h4>
-<form action="{{ route('barang.store') }}" method="POST">
-  @csrf
-  @include('barang._form')
-  <button class="btn btn-primary">Simpan</button>
-  <a href="{{ route('barang.index') }}" class="btn btn-secondary">Batal</a>
-</form>
-@endsection
+<div class="mb-3">
+    <label class="form-label">Vendor</label>
+    <select name="idvendor" class="form-select @error('idvendor') is-invalid @enderror" required>
+        <option value="">-- Pilih Vendor --</option>
+        @foreach($vendor as $v)
+            <option value="{{ $v->idvendor }}" {{ old('idvendor') == $v->idvendor ? 'selected' : '' }}>
+                {{ $v->nama_vendor }}
+            </option>
+        @endforeach
+    </select>
+    @error('idvendor') <div class="invalid-feedback">{{ $message }}</div> @enderror
+</div>
 ===== C:\laragon\www\PBD_UTS\gudang-bangunan\resources\views\barang\edit.blade.php =====
-@extends('layout')
-
-@section('content')
-<h4>Edit Barang</h4>
-<form action="{{ route('barang.update', $row->idbarang) }}" method="POST">
-  @csrf
-  @method('PUT')
-  @include('barang._form')
-  <button class="btn btn-primary">Update</button>
-  <a href="{{ route('barang.index') }}" class="btn btn-secondary">Batal</a>
-</form>
-@endsection
+<div class="mb-3">
+    <label class="form-label">Vendor</label>
+    <select name="idvendor" class="form-select @error('idvendor') is-invalid @enderror" required>
+        @foreach($vendor as $v)
+            <option value="{{ $v->idvendor }}"
+                {{ old('idvendor', $row->idvendor) == $v->idvendor ? 'selected' : '' }}>
+                {{ $v->nama_vendor }}
+            </option>
+        @endforeach
+    </select>
+    @error('idvendor') <div class="invalid-feedback">{{ $message }}</div> @enderror
+</div>
 ===== C:\laragon\www\PBD_UTS\gudang-bangunan\resources\views\barang\index.blade.php =====
 @extends('layout')
 
@@ -1309,6 +1500,7 @@ class CekRole
     <th>ID</th>
     <th>Jenis</th>
     <th>Nama Barang</th>
+    <th>Vendor</th>
     <th>Satuan</th>
     <th>Harga</th>
     <th>Harga + Margin</th>
@@ -1321,6 +1513,7 @@ class CekRole
     <td>{{ $d->idbarang }}</td>
     <td>{{ $d->nama_jenis }}</td>
     <td>{{ $d->nama }}</td>
+    <td>{{ $d->nama_vendor ?? '-' }}</td>
     <td>{{ $d->nama_satuan }}</td>
     <td>Rp {{ number_format($d->harga, 0, ',', '.') }}</td>
     <td>Rp {{ number_format($d->harga_jual, 0, ',', '.') }}</td>

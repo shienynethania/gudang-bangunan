@@ -14,7 +14,7 @@ class PenerimaanController extends Controller
         ]);
     }
 
-    // langkah 1: pilih pengadaan yang masih pending
+    //  pilih pengadaan yang masih pending
     public function create()
     {
         return view('penerimaan.create', [
@@ -43,7 +43,7 @@ class PenerimaanController extends Controller
         return redirect()->route('penerimaan.show', $id);
     }
 
-    // langkah 2: barang pesanan otomatis muncul, isi jumlah yang diterima (boleh cicil)
+    //  barang pesanan otomatis muncul, isi jumlah yang diterima (boleh cicil)
     public function show($id)
     {
         $pn = DB::selectOne('SELECT * FROM v_penerimaan WHERE idpenerimaan = ?', [$id]);
@@ -57,7 +57,7 @@ class PenerimaanController extends Controller
         ]);
     }
 
-    public function tambahDetail(Request $r, $id)
+        public function tambahDetail(Request $r, $id)
     {
         $pn = DB::selectOne('SELECT * FROM v_penerimaan WHERE idpenerimaan = ?', [$id]);
         abort_if(!$pn, 404);
@@ -76,8 +76,11 @@ class PenerimaanController extends Controller
         }
 
         // jumlah terima tidak boleh melebihi sisa pesanan
-        $sisa = collect(DB::select('SELECT idbarang, nama, sisa FROM v_pengadaan_sisa WHERE idpengadaan = ?', [$pn->idpengadaan]))
+        $sisa = collect(DB::select('SELECT idbarang, nama, sisa, harga_satuan FROM v_pengadaan_sisa WHERE idpengadaan = ?', [$pn->idpengadaan]))
             ->keyBy('idbarang');
+
+        $hargaInput = $r->input('harga', []);
+        $harga = [];
 
         foreach ($input as $idbarang => $jumlah) {
             if (!isset($sisa[$idbarang])) {
@@ -86,13 +89,22 @@ class PenerimaanController extends Controller
             if ($jumlah > $sisa[$idbarang]->sisa) {
                 return back()->with('err', "Jumlah {$sisa[$idbarang]->nama} melebihi sisa pesanan ({$sisa[$idbarang]->sisa})");
             }
+
+            // harga kosong = pakai harga pengadaan
+            $h = $hargaInput[$idbarang] ?? '';
+            $h = ($h === '' || $h === null) ? $sisa[$idbarang]->harga_satuan : $h;
+
+            if (!is_numeric($h) || (int) $h < 0) {
+                return back()->with('err', "Harga {$sisa[$idbarang]->nama} tidak valid");
+            }
+            $harga[$idbarang] = (int) $h;
         }
 
-        // trigger mengisi kartu stok dan mengubah status jadi TUNTAS bila semua sudah diterima
+        // trigger mengisi kartu stok dan mengubah status jadi tuntas bila semua sudah diterima
         try {
-            DB::transaction(function () use ($input, $id) {
+            DB::transaction(function () use ($input, $harga, $id) {
                 foreach ($input as $idbarang => $jumlah) {
-                    DB::statement('CALL sp_tambah_detail_penerimaan(?, ?, ?)', [$id, $idbarang, $jumlah]);
+                    DB::statement('CALL sp_tambah_detail_penerimaan(?, ?, ?, ?)', [$id, $idbarang, $jumlah, $harga[$idbarang]]);
                 }
             });
         } catch (QueryException $e) {

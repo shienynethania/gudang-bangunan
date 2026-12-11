@@ -8,13 +8,11 @@ use Symfony\Component\HttpFoundation\Response;
 
 class CekLogin
 {
-    /**
-     * Handle an incoming request.
-     *
-     * @param  Closure(Request): (Response)  $next
-     */
     public function handle(Request $request, Closure $next): Response
     {
+        if (!session()->has('iduser')) {
+            return redirect()->route('login')->with('err', 'Silakan login dulu');
+        }
         return $next($request);
     }
 }

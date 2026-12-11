@@ -8,13 +8,12 @@ use Symfony\Component\HttpFoundation\Response;
 
 class CekRole
 {
-    /**
-     * Handle an incoming request.
-     *
-     * @param  Closure(Request): (Response)  $next
-     */
-    public function handle(Request $request, Closure $next): Response
+    // dipakai: CekRole::class . ':1,2'  (daftar id role yang boleh masuk)
+    public function handle(Request $request, Closure $next, ...$roles): Response
     {
+        if (!in_array((string) session('idrole'), $roles, true)) {
+            abort(403, 'Anda tidak punya akses ke halaman ini');
+        }
         return $next($request);
     }
 }

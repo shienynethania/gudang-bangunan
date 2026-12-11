@@ -22,7 +22,7 @@ class BarangController extends Controller
         'idvendor.exists'   => 'Vendor tidak ditemukan',
     ];
 
-    // aturan validasi; $ignoreId dipakai saat ubah supaya nama sendiri tidak dianggap duplikat
+    // aturan validasi $ignoreId dipakai saat ubah supaya nama sendiri tidak dianggap duplikat
     private function rules($ignoreId = null): array
     {
         $unik = Rule::unique('barang', 'nama');
@@ -64,6 +64,7 @@ class BarangController extends Controller
         return view('barang.create', [
             'satuan' => DB::select('SELECT * FROM v_satuan_aktif'),
             'vendor' => DB::select("SELECT idvendor, nama_vendor FROM vendor WHERE status = 'A' ORDER BY nama_vendor"),
+            'jenis'  => DB::select('SELECT DISTINCT jenis, nama_jenis FROM v_barang_all ORDER BY nama_jenis'),
         ]);
     }
 

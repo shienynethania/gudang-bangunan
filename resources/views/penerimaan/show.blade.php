@@ -13,7 +13,7 @@
   <table class="table table-bordered bg-white">
     <tr>
       <th>Barang</th><th>Satuan</th><th>Dipesan</th><th>Sudah Diterima</th><th>Sisa</th>
-      @if($bisaTerima) <th width="170">Terima Sekarang</th> @endif
+      @if($bisaTerima) <th width="170">Terima Sekarang</th><th width="170">Harga Terima</th> @endif
     </tr>
     @foreach($sisa as $s)
     <tr class="{{ $s->sisa == 0 ? 'table-success' : '' }}">
@@ -26,6 +26,13 @@
       <td>
         @if($s->sisa > 0 && $pengadaan->status == 'P')
           <input type="number" name="jumlah[{{ $s->idbarang }}]" min="0" max="{{ $s->sisa }}" value="0" class="form-control form-control-sm">
+        @else
+          <span class="text-muted">-</span>
+        @endif
+      </td>
+      <td>
+        @if($s->sisa > 0 && $pengadaan->status == 'P')
+          <input type="number" name="harga[{{ $s->idbarang }}]" min="0" value="{{ $s->harga_satuan }}" class="form-control form-control-sm">
         @else
           <span class="text-muted">-</span>
         @endif

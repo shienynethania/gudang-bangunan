@@ -15,7 +15,7 @@ class PengadaanController extends Controller
         ]);
     }
 
-    // langkah 1: pilih vendor
+    // pilih vendor
     public function create()
     {
         return view('pengadaan.create', [
@@ -23,7 +23,7 @@ class PengadaanController extends Controller
         ]);
     }
 
-    // tombol Next: SP membuat kepala pengadaan memakai user yang sedang login
+    // SP membuat kepala pengadaan memakai user yang sedang login
     public function store(Request $r)
     {
         $r->validate([
@@ -40,7 +40,7 @@ class PengadaanController extends Controller
         return redirect()->route('pengadaan.show', $id);
     }
 
-        // langkah 2: detail pengadaan
+        // detail pengadaan
     public function show($id)
     {
         $p = DB::selectOne('SELECT * FROM v_pengadaan WHERE idpengadaan = ?', [$id]);
@@ -49,7 +49,7 @@ class PengadaanController extends Controller
         return view('pengadaan.show', [
             'p'      => $p,
             'detail' => DB::select('SELECT * FROM v_detail_pengadaan WHERE idpengadaan = ?', [$id]),
-            // hanya barang milik vendor pengadaan ini;
+            // hanya barang milik vendor pengadaan ini
             // harga yang tampil = harga terakhir beli barang itu dari vendor ini
             'barang' => DB::select(
                 'SELECT b.idbarang, b.nama, s.nama_satuan, fn_harga_beli_terakhir(?, b.idbarang) AS harga
